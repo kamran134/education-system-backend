@@ -939,7 +939,7 @@ SELECT ts.teacher_id,
        dense_rank() OVER (PARTITION BY ts.academic_year, ts.exam_type_id, t.school_id ORDER BY ts.average_score DESC) AS average_school_place
 FROM v_teacher_year_scores ts
 JOIN teachers t ON t.id = ts.teacher_id
-WHERE ts.score > 0;
+WHERE ts.score > 0 AND t.active;  -- 042: hidden teachers are not ranked
 
 -- Школа: сумма баллов её учителей (по типу экзамена) / сохранённый student_count школы.
 -- stats.service.ts:1556
@@ -969,7 +969,7 @@ SELECT ss.school_id,
        dense_rank() OVER (PARTITION BY ss.academic_year, ss.exam_type_id, sc.district_id ORDER BY ss.average_score DESC) AS average_district_place
 FROM v_school_year_scores ss
 JOIN schools sc ON sc.id = ss.school_id
-WHERE ss.score > 0;
+WHERE ss.score > 0 AND sc.active;  -- 042: hidden schools are not ranked
 
 -- Район: сумма баллов его школ (по типу экзамена). stats.service.ts:1723
 --
@@ -1119,7 +1119,7 @@ SELECT ts.teacher_id,
        dense_rank() OVER (PARTITION BY ts.year, ts.month, ts.exam_type_id, t.district_id ORDER BY ts.score DESC)    AS district_place
 FROM v_teacher_month_scores ts
 JOIN teachers t ON t.id = ts.teacher_id
-WHERE ts.score > 0;
+WHERE ts.score > 0 AND t.active;  -- 042: hidden teachers are not ranked
 
 -- ============================================================ школа
 
@@ -1144,7 +1144,7 @@ SELECT ss.school_id,
        dense_rank() OVER (PARTITION BY ss.year, ss.month, ss.exam_type_id, sc.district_id ORDER BY ss.score DESC)    AS district_place
 FROM v_school_month_scores ss
 JOIN schools sc ON sc.id = ss.school_id
-WHERE ss.score > 0;
+WHERE ss.score > 0 AND sc.active;  -- 042: hidden schools are not ranked
 
 -- ============================================================ район (təhsil sektoru)
 

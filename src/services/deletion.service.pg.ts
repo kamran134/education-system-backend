@@ -181,7 +181,8 @@ export async function softDelete(
 }
 
 /**
- * Best-effort recompute of the current year's *_year_ratings after a delete / restore. Not awaited by the caller:
+ * Best-effort recompute of the current year's *_year_ratings after a delete / restore or a change of a teacher's /
+ * school's `active`. Not awaited by the caller:
  * a closed year is silently skipped (409 from assertYearNotClosed), anything else is only logged. The recompute
  * takes an advisory lock, so concurrent calls are safe.
  */

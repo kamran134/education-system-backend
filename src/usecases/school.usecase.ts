@@ -1,5 +1,6 @@
 import * as fs from "fs";
 import { SchoolServicePg, School, SchoolCreate } from "../services/school.service.pg";
+import { refreshRatingsInBackground } from "../services/deletion.service.pg";
 import { pg } from "../config/pg";
 import { PaginationOptions, FilterOptionsPg, SortOptions, PaginatedResponse, BulkOperationResult, ValidationResult, FileProcessingResult } from "../types/common.types";
 import { ValidationUtils } from "../utils/validation.util";
@@ -125,7 +126,10 @@ export class SchoolUseCase {
             }
         }
 
-        return await this.schoolService.update(parseInt(id, 10), updateData, changedByUserId);
+        const result = await this.schoolService.update(parseInt(id, 10), updateData, changedByUserId);
+        // Only visible schools are ranked (042) and places are stored, so the flag re-ranks the others.
+        if (updateData.active !== undefined && updateData.active !== existingSchool.active) refreshRatingsInBackground();
+        return result;
     }
 
     /**

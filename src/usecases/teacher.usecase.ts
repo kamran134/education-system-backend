@@ -4,7 +4,7 @@ import { PaginationOptions, FilterOptionsPg, SortOptions, PaginatedResponse, Bul
 import { ValidationUtils } from "../utils/validation.util";
 import { CODE_LENGTHS, CODE_DIVISORS } from "../utils/entity-codes.const";
 import { pg } from "../config/pg";
-import { assertCodeNotDeleted } from "../services/deletion.service.pg";
+import { assertCodeNotDeleted, refreshRatingsInBackground } from "../services/deletion.service.pg";
 
 function fail(status: number, message: string): never {
     throw Object.assign(new Error(message), { status });
@@ -146,7 +146,10 @@ export class TeacherUseCase {
             }
         }
 
-        return await this.teacherService.update(parseInt(id, 10), updateData, changedByUserId);
+        const result = await this.teacherService.update(parseInt(id, 10), updateData, changedByUserId);
+        // Only visible teachers are ranked (042) and places are stored, so the flag re-ranks the others.
+        if (updateData.active !== undefined && updateData.active !== existingTeacher.active) refreshRatingsInBackground();
+        return result;
     }
 
     /**
