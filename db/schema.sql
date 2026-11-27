@@ -515,7 +515,7 @@ CREATE TABLE grade_promotion_logs (
     status          text NOT NULL DEFAULT 'in_progress' CHECK (status IN ('in_progress','completed')),
     promoted_count  int,
     ceiling_count   int,
-    executed_by     bigint NOT NULL REFERENCES users(id),
+    executed_by     bigint REFERENCES users(id) ON DELETE SET NULL,
     executed_at     timestamptz NOT NULL DEFAULT now(),
     completed_at    timestamptz,
     legacy_mongo_id text UNIQUE
@@ -545,7 +545,7 @@ CREATE TABLE app_settings (
     key        text        PRIMARY KEY,
     value      jsonb       NOT NULL,
     updated_at timestamptz NOT NULL DEFAULT now(),
-    updated_by bigint      REFERENCES users(id)
+    updated_by bigint      REFERENCES users(id) ON DELETE SET NULL
 );
 
 -- Журнал каскадных перекодировок (PHASE3 п.4, миграция 004): смена teacher.code/school.code
@@ -559,7 +559,7 @@ CREATE TABLE code_change_logs (
     new_code                bigint      NOT NULL,
     caused_by_entity_type   text        CHECK (caused_by_entity_type IN ('teacher','school')),
     caused_by_entity_id     bigint,
-    changed_by              bigint      NOT NULL REFERENCES users(id),
+    changed_by              bigint      REFERENCES users(id) ON DELETE SET NULL,
     changed_at              timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX code_change_logs_entity_idx ON code_change_logs (entity_type, entity_id);
@@ -578,9 +578,9 @@ CREATE TABLE profile_change_requests (
     entity_id     bigint      NOT NULL,
     payload       jsonb       NOT NULL,
     status        text        NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected')),
-    submitted_by  bigint      NOT NULL REFERENCES users(id),
+    submitted_by  bigint      REFERENCES users(id) ON DELETE SET NULL,
     submitted_at  timestamptz NOT NULL DEFAULT now(),
-    reviewed_by   bigint      REFERENCES users(id),
+    reviewed_by   bigint      REFERENCES users(id) ON DELETE SET NULL,
     reviewed_at   timestamptz,
     review_note   text
 );

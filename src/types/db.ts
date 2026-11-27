@@ -58,7 +58,7 @@ export interface CodeChangeLogs {
   caused_by_entity_id: number | null;
   caused_by_entity_type: string | null;
   changed_at: Generated<Timestamp>;
-  changed_by: number;
+  changed_by: number | null;
   entity_id: number;
   entity_type: string;
   id: Generated<number>;
@@ -111,7 +111,7 @@ export interface GradePromotionLogs {
   ceiling_count: number | null;
   completed_at: Timestamp | null;
   executed_at: Generated<Timestamp>;
-  executed_by: number;
+  executed_by: number | null;
   id: Generated<number>;
   legacy_mongo_id: string | null;
   promoted_count: number | null;
@@ -218,7 +218,7 @@ export interface ProfileChangeRequests {
   reviewed_by: number | null;
   status: Generated<string>;
   submitted_at: Generated<Timestamp>;
-  submitted_by: number;
+  submitted_by: number | null;
 }
 
 export interface Schools {

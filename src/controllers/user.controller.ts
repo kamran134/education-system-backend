@@ -227,9 +227,18 @@ export const deleteUser = async (req: Request, res: Response) => {
         await userServicePg.delete(numericId);
 
         res.status(200).json({ message: "İstifadəçi uğurla silindi" });
-    } catch (error) {
+    } catch (error: any) {
         console.error("User deletion error:", error);
-        res.status(500).json({ message: `Server xətası. ${error}` });
+        // FK violation. Since migration 043 only academic_year_closures.closed_by still blocks a delete
+        // (the signature on a sealed academic year); anything else here is a FK added later without ON DELETE.
+        if (error?.code === "23503") {
+            const message = error.constraint === "academic_year_closures_closed_by_fkey"
+                ? "Bu istifadəçi tədris ilini bağlayıb, onu silmək olmaz."
+                : "İstifadəçi başqa qeydlərə bağlıdır, onu silmək olmaz.";
+            res.status(409).json({ message });
+            return;
+        }
+        res.status(500).json({ message: "Server xətası" });
     }
 }
 
