@@ -22,6 +22,9 @@ export interface ExamTypeInput {
     nameAz: string;
     levelScaleId: number;
     monthAwardMinRank?: number | null;
+    /** Text for {exam} in certificate templates; omitted = column default (create) / unchanged (update). */
+    certificateExamPhrase?: string;
+    republicCertificateEnabled?: boolean;
     isBase?: boolean;
     active?: boolean;
     sortOrder?: number;
@@ -54,6 +57,8 @@ export interface ExamTypeRow {
     nameAz: string;
     levelScaleId: number;
     monthAwardMinRank: number | null;
+    certificateExamPhrase: string;
+    republicCertificateEnabled: boolean;
     isBase: boolean;
     active: boolean;
     sortOrder: number;
@@ -74,7 +79,8 @@ export class ExamTypeServicePg {
                 .selectFrom("exam_types")
                 .select([
                     "id", "code", "name_az", "level_scale_id",
-                    "month_award_min_rank", "is_base", "active", "sort_order",
+                    "month_award_min_rank", "certificate_exam_phrase", "republic_certificate_enabled",
+                    "is_base", "active", "sort_order",
                 ])
                 .orderBy("sort_order", "asc")
                 // Equal sort_order (all 0 by default): base type first, then creation order.
@@ -108,6 +114,8 @@ export class ExamTypeServicePg {
             nameAz: t.name_az,
             levelScaleId: t.level_scale_id,
             monthAwardMinRank: t.month_award_min_rank,
+            certificateExamPhrase: t.certificate_exam_phrase,
+            republicCertificateEnabled: t.republic_certificate_enabled,
             isBase: t.is_base,
             active: t.active,
             sortOrder: t.sort_order,
@@ -149,6 +157,10 @@ export class ExamTypeServicePg {
                         name_az: data.nameAz,
                         level_scale_id: data.levelScaleId,
                         month_award_min_rank: data.monthAwardMinRank ?? null,
+                        ...(data.certificateExamPhrase !== undefined && { certificate_exam_phrase: data.certificateExamPhrase }),
+                        ...(data.republicCertificateEnabled !== undefined && {
+                            republic_certificate_enabled: data.republicCertificateEnabled,
+                        }),
                         is_base: data.isBase ?? false,
                         active: data.active ?? true,
                         sort_order: data.sortOrder ?? 0,
@@ -202,6 +214,10 @@ export class ExamTypeServicePg {
                         name_az: data.nameAz,
                         level_scale_id: data.levelScaleId,
                         month_award_min_rank: data.monthAwardMinRank ?? null,
+                        ...(data.certificateExamPhrase !== undefined && { certificate_exam_phrase: data.certificateExamPhrase }),
+                        ...(data.republicCertificateEnabled !== undefined && {
+                            republic_certificate_enabled: data.republicCertificateEnabled,
+                        }),
                         is_base: data.isBase ?? false,
                         active: data.active ?? true,
                         sort_order: data.sortOrder ?? 0,

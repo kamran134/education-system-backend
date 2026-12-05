@@ -21,6 +21,19 @@ function validateExamTypeBody(body: any): string[] {
     if (body?.monthAwardMinRank != null && !Number.isInteger(body.monthAwardMinRank)) {
         errors.push("Ayın şagirdi üçün minimal pillə düzgün deyil");
     }
+    if (body?.certificateExamPhrase !== undefined) {
+        const phrase = body.certificateExamPhrase;
+        if (typeof phrase !== "string" || phrase.trim() === "") {
+            errors.push("Sertifikat üçün imtahan adı boş ola bilməz");
+        } else if (phrase.trim().length > 200) {
+            errors.push("Sertifikat üçün imtahan adı 200 simvoldan uzun ola bilməz");
+        } else {
+            body.certificateExamPhrase = phrase.trim();
+        }
+    }
+    if (body?.republicCertificateEnabled !== undefined && typeof body.republicCertificateEnabled !== "boolean") {
+        errors.push("Respublika sertifikatı seçimi düzgün deyil");
+    }
 
     const sections = body?.sections;
     if (!Array.isArray(sections) || sections.length === 0) {

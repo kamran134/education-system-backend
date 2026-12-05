@@ -89,7 +89,7 @@ async function loadFonts(doc: PDFDocument, layout: CertificateField[]): Promise<
 type SimpleFieldType = Exclude<CertificateFieldType, "static" | "qr">;
 
 const PLACEHOLDER_TYPES: SimpleFieldType[] = [
-    "month", "grade", "studentFullName", "schoolName", "districtName",
+    "month", "grade", "exam", "studentFullName", "schoolName", "districtName",
     "teacherFullName", "examDate", "level", "previousLevel", "serial",
 ];
 
@@ -97,6 +97,7 @@ function resolveTypeValue(type: SimpleFieldType, data: CertificateData, serial: 
     switch (type) {
         case "month": return azMonthName(data.month);
         case "grade": return azOrdinal(data.grade);
+        case "exam": return data.examPhrase ?? "";
         case "studentFullName": return data.studentFullName;
         case "schoolName": return data.schoolName;
         case "districtName": return data.districtName ?? "";

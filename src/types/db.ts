@@ -393,12 +393,14 @@ export interface LevelScaleBands {
 // в шаблоне и обязательна в файле.
 export interface ExamTypes {
   active: Generated<boolean>;
+  certificate_exam_phrase: Generated<string>;
   code: string;
   id: Generated<number>;
   is_base: Generated<boolean>;
   level_scale_id: number;
   month_award_min_rank: number | null;
   name_az: string;
+  republic_certificate_enabled: Generated<boolean>;
   sort_order: Generated<number>;
 }
 

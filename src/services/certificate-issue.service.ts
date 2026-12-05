@@ -131,12 +131,28 @@ export class CertificateIssueService {
             .select([
                 "id",
                 "status",
+                "exam_type_id",
                 "development_score",
                 "student_of_the_month_score",
                 "republic_wide_student_of_the_month_score",
             ])
             .where("student_id", "=", studentId)
             .execute();
+
+        // Exam types that switched the republic-wide certificate off (exam_types.republic_certificate_enabled).
+        const typeIds = [...new Set(results.map((r) => r.exam_type_id))];
+        const republicOffTypes = new Set(
+            typeIds.length
+                ? (
+                      await pg
+                          .selectFrom("exam_types")
+                          .select("id")
+                          .where("id", "in", typeIds)
+                          .where("republic_certificate_enabled", "=", false)
+                          .execute()
+                  ).map((t) => t.id)
+                : []
+        );
 
         const issued = results.length
             ? await pg
@@ -155,6 +171,11 @@ export class CertificateIssueService {
         for (const r of results) {
             const perAward = {} as Record<AwardCode, { available: boolean; serial: string | null }>;
             for (const award of AWARD_CODES) {
+                // Hidden for the whole exam type, even if a certificate was issued earlier.
+                if (award === "republic_wide_student_of_the_month" && republicOffTypes.has(r.exam_type_id)) {
+                    perAward[award] = { available: false, serial: null };
+                    continue;
+                }
                 const already = issuedByResultAward.get(`${r.id}:${award}`);
                 if (already && !already.revoked_at) {
                     perAward[award] = { available: true, serial: already.serial };
@@ -171,7 +192,7 @@ export class CertificateIssueService {
 
     private async buildData(
         studentResultId: number
-    ): Promise<{ data: CertificateData; levelCode: string; levelScaleId: number; gender: string | null }> {
+    ): Promise<{ data: CertificateData; levelCode: string; levelScaleId: number; gender: string | null; republicCertificateEnabled: boolean }> {
         const row = await pg
             .selectFrom("student_results as sr")
             .innerJoin("students as st", "st.id", "sr.student_id")
@@ -179,8 +200,11 @@ export class CertificateIssueService {
             .innerJoin("teachers as t", "t.id", "st.teacher_id")
             .leftJoin("districts as d", "d.id", "st.district_id")
             .innerJoin("exams as e", "e.id", "sr.exam_id")
+            .innerJoin("exam_types as et", "et.id", "sr.exam_type_id")
             .select([
                 "sr.id as sr_id",
+                "et.certificate_exam_phrase as certificate_exam_phrase",
+                "et.republic_certificate_enabled as republic_certificate_enabled",
                 "sr.grade as grade",
                 "sr.month as month",
                 "sr.year as year",
@@ -223,6 +247,7 @@ export class CertificateIssueService {
             levelScaleId: row.level_scale_id,
             // Kept outside `data`: that object is snapshotted into jsonb and rendered.
             gender: row.student_gender,
+            republicCertificateEnabled: row.republic_certificate_enabled,
             data: {
                 studentFullName,
                 schoolName: row.school_name,
@@ -234,12 +259,26 @@ export class CertificateIssueService {
                 level: row.level,
                 previousLevel: prevLevel.rows[0]?.code ?? null,
                 teacherFullName: row.teacher_fullname,
+                examPhrase: row.certificate_exam_phrase,
             },
         };
     }
 
     /** Идемпотентно: повторный вызов для того же (studentResultId, awardCode) возвращает уже выданный сертификат. */
     async issueOrGet(studentResultId: number, awardCode: string): Promise<IssuedCertificate> {
+        // Checked before the existing snapshot is returned: the republic-wide certificate is hidden per exam type.
+        if (awardCode === "republic_wide_student_of_the_month") {
+            const flag = await pg
+                .selectFrom("student_results as sr")
+                .innerJoin("exam_types as et", "et.id", "sr.exam_type_id")
+                .select("et.republic_certificate_enabled")
+                .where("sr.id", "=", studentResultId)
+                .executeTakeFirst();
+            if (flag && !flag.republic_certificate_enabled) {
+                throw new CertificateNotEligibleError("Bu imtahan növü üçün sertifikat verilmir");
+            }
+        }
+
         const existing = await this.findByResultAndAward(studentResultId, awardCode);
         if (existing) {
             if (existing.revokedAt) throw new CertificateRevokedError(existing.serial);
@@ -424,4 +463,5 @@ const SAMPLE_DATA: CertificateData = {
     level: "A",
     previousLevel: "B",
     teacherFullName: "Hacıyeva Sevinc Sahib qızı",
+    examPhrase: "Mərkəzləşdirilmiş İmtahanda",
 };
