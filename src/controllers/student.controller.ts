@@ -102,11 +102,26 @@ export class StudentController {
         }
     }
 
+    /** This year's results that count for a teacher other than the student's current one (edit dialog). */
+    async getResultsOfOtherTeachers(req: Request, res: Response): Promise<void> {
+        try {
+            const data = await this.studentUseCase.getResultsOfOtherTeachers(req.params.id);
+            res.status(200).json(ResponseHandler.success(data));
+        } catch (error: any) {
+            console.error('Error in getResultsOfOtherTeachers:', error);
+            if (error.message.includes('valid id')) {
+                res.status(400).json(ResponseHandler.badRequest(error.message));
+            } else {
+                res.status(500).json(ResponseHandler.internalError('Error fetching student results', error));
+            }
+        }
+    }
+
     async updateStudent(req: Request, res: Response): Promise<void> {
         try {
             const { id } = req.params;
             const updateData = req.body;
-            const student = await this.studentUseCase.updateStudent(id, updateData);
+            const student = await this.studentUseCase.updateStudent(id, updateData, req.user ? parseInt(req.user.userId, 10) : null);
             res.status(200).json(ResponseHandler.updated(student, 'Məlumat uğurla yeniləndi'));
         } catch (error: any) {
             console.error('Error in updateStudent:', error);
@@ -441,6 +456,7 @@ const studentController = new StudentController();
 export const getStudents = (req: Request, res: Response) => studentController.getStudents(req, res);
 export const getStudent = (req: Request, res: Response) => studentController.getStudent(req, res);
 export const createStudent = (req: Request, res: Response) => studentController.createStudent(req, res);
+export const getResultsOfOtherTeachers = (req: Request, res: Response) => studentController.getResultsOfOtherTeachers(req, res);
 export const updateStudent = (req: Request, res: Response) => studentController.updateStudent(req, res);
 export const updateStudentProfile = (req: Request, res: Response) => studentController.updateProfile(req, res);
 export const deleteStudent = (req: Request, res: Response) => studentController.deleteStudent(req, res);

@@ -1,4 +1,4 @@
-import { sql, ExpressionBuilder, Expression } from "kysely";
+import { sql, ExpressionBuilder, Expression, Kysely, Transaction } from "kysely";
 import { pg } from "../config/pg";
 import { DB } from "../types/db";
 import { PaginationOptions, FilterOptionsPg, SortOptions, BulkOperationResult } from "../types/common.types";
@@ -8,7 +8,8 @@ import { CODE_DIVISORS } from "../utils/entity-codes.const";
 import { getCurrentAcademicYear, parseMonthFilter } from "../utils/academic-year.util";
 import { resolveRatingYear } from "./ratingYear.service.pg";
 import { resolveExamTypeId } from "./examType.service.pg";
-import { deleteEntity, deleteEntities, assertCodeNotDeleted } from "./deletion.service.pg";
+import { deleteEntity, deleteEntities, assertCodeNotDeleted, refreshRatingsInBackground } from "./deletion.service.pg";
+import { academicYearClosureServicePg } from "./academicYearClosure.service.pg";
 import { rankMetric, denseRankByMetric, RankBasis } from "../utils/rank-metric.util";
 
 export interface YearRatingRow {
@@ -17,6 +18,15 @@ export interface YearRatingRow {
     averageScore: number | null;
     place: number | null;
     districtPlace: number | null;
+}
+
+/** Current-year results of a student that count for a teacher other than his current one (result snapshot, 038). */
+export interface OtherTeacherResults {
+    teacherId: number | null;
+    teacherCode: number | null;
+    teacherName: string | null;
+    count: number;
+    points: number;
 }
 
 export interface EntitySummary {
@@ -240,9 +250,88 @@ export class StudentServicePg {
         return (await this.attachExtras([row]))[0];
     }
 
-    async update(id: number, data: Partial<StudentCreate>): Promise<Student> {
+    /**
+     * `moveResults`: the student's code had simply been wrong, so his results of the current academic year must count
+     * for his (new) teacher. Without it the result snapshot (038) stays: a real move leaves the points where they
+     * were earned.
+     */
+    async update(
+        id: number,
+        data: Partial<StudentCreate>,
+        moveResults?: { changedBy: number | null }
+    ): Promise<Student> {
         if (data.code !== undefined) await assertCodeNotDeleted("student", data.code);
-        const row = await pg
+        if (!moveResults) return (await this.attachExtras([await this.updateRow(pg, id, data)]))[0];
+
+        const academicYear = getCurrentAcademicYear();
+        await academicYearClosureServicePg.assertYearNotClosed(academicYear);
+        const { row, moved } = await pg.transaction().execute(async (trx) => {
+            const row = await this.updateRow(trx, id, data);
+            const moved = await this.moveResultsToCurrentTeacher(trx, id, academicYear, moveResults.changedBy);
+            return { row, moved };
+        });
+        if (moved > 0) refreshRatingsInBackground();
+        return (await this.attachExtras([row]))[0];
+    }
+
+    /**
+     * Rewrites the snapshot of the results that count for another teacher, journaling the old one (046).
+     * The chain is the trigger's (038): student -> teacher -> teacher's school -> school's district.
+     */
+    private async moveResultsToCurrentTeacher(
+        trx: Transaction<DB>, studentId: number, academicYear: number, changedBy: number | null
+    ): Promise<number> {
+        const { rows } = await sql<{ result_id: number }>`
+            WITH target AS (
+                SELECT sr.id AS result_id,
+                       sr.teacher_id AS old_teacher_id, sr.school_id AS old_school_id, sr.district_id AS old_district_id,
+                       t.id AS teacher_id, t.school_id, sc.district_id
+                FROM student_results sr
+                JOIN students_all s      ON s.id = sr.student_id
+                JOIN teachers_all t      ON t.id = s.teacher_id
+                LEFT JOIN schools_all sc ON sc.id = t.school_id
+                WHERE sr.student_id = ${studentId}
+                  AND sr.academic_year = ${academicYear}
+                  AND sr.teacher_id IS DISTINCT FROM t.id
+                FOR UPDATE OF sr
+            ), journal AS (
+                INSERT INTO student_result_reattributions
+                    (result_id, old_teacher_id, old_school_id, old_district_id, new_teacher_id, changed_by)
+                SELECT result_id, old_teacher_id, old_school_id, old_district_id, teacher_id, ${changedBy}::bigint FROM target
+            )
+            UPDATE student_results sr
+            SET teacher_id = target.teacher_id, school_id = target.school_id, district_id = target.district_id
+            FROM target
+            WHERE sr.id = target.result_id
+            RETURNING target.result_id
+        `.execute(trx);
+        return rows.length;
+    }
+
+    /** See OtherTeacherResults; the edit dialog shows it so that a wrong code corrected earlier can still be fixed. */
+    async getResultsOfOtherTeachers(studentId: number): Promise<OtherTeacherResults[]> {
+        const { rows } = await sql<OtherTeacherResults>`
+            SELECT sr.teacher_id AS "teacherId", t.code AS "teacherCode", t.fullname AS "teacherName",
+                   count(*)::int AS count, coalesce(sum(p.points), 0)::float8 AS points
+            FROM student_results sr
+            JOIN students s ON s.id = sr.student_id
+            CROSS JOIN LATERAL (
+                SELECT coalesce(sr.participation_score, 0) + coalesce(sr.development_score, 0)
+                     + coalesce(sr.student_of_the_month_score, 0)
+                     + coalesce(sr.republic_wide_student_of_the_month_score, 0) AS points
+            ) p
+            LEFT JOIN teachers_all t ON t.id = sr.teacher_id
+            WHERE sr.student_id = ${studentId}
+              AND sr.academic_year = ${getCurrentAcademicYear()}
+              AND sr.teacher_id IS DISTINCT FROM s.teacher_id
+            GROUP BY sr.teacher_id, t.code, t.fullname
+            ORDER BY t.code
+        `.execute(pg);
+        return rows;
+    }
+
+    private async updateRow(db: Kysely<DB>, id: number, data: Partial<StudentCreate>) {
+        const row = await db
             .updateTable("students")
             .set({
                 ...(data.code !== undefined && { code: data.code }),
@@ -259,7 +348,7 @@ export class StudentServicePg {
             .executeTakeFirst();
 
         if (!row) throw new Error("Student not found");
-        return (await this.attachExtras([row]))[0];
+        return row;
     }
 
     /**

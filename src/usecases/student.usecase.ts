@@ -1,5 +1,5 @@
 import * as fs from "fs";
-import { StudentServicePg, Student, StudentCreate, StudentResultRow } from "../services/student.service.pg";
+import { StudentServicePg, Student, StudentCreate, StudentResultRow, OtherTeacherResults } from "../services/student.service.pg";
 import { PaginationOptions, FilterOptionsPg, SortOptions, PaginatedResponse, BulkOperationResult, ValidationResult } from "../types/common.types";
 import { ValidationUtils } from "../utils/validation.util";
 import { CODE_LENGTHS, CODE_DIVISORS, rebaseCode } from "../utils/entity-codes.const";
@@ -60,7 +60,18 @@ export class StudentUseCase {
         return await this.studentService.create(studentData);
     }
 
-    async updateStudent(id: string, updateData: Partial<StudentCreate>): Promise<Student> {
+    async getResultsOfOtherTeachers(id: string): Promise<OtherTeacherResults[]> {
+        const validation = ValidationUtils.validateId(id, 'Student ID');
+        if (validation) throw new Error(validation);
+        return await this.studentService.getResultsOfOtherTeachers(parseInt(id, 10));
+    }
+
+    /** `moveResults` — the code had been wrong: this year's results follow the student to his teacher (StudentServicePg.update). */
+    async updateStudent(
+        id: string,
+        updateData: Partial<StudentCreate> & { moveResults?: boolean },
+        changedBy: number | null = null
+    ): Promise<Student> {
         const validation = ValidationUtils.combine([
             ValidationUtils.validateRequired(id, 'Student ID'),
             ValidationUtils.validateId(id, 'Student ID')
@@ -155,7 +166,9 @@ export class StudentUseCase {
             }
         }
 
-        return await this.studentService.update(parseInt(id, 10), updateData);
+        return await this.studentService.update(
+            parseInt(id, 10), updateData, updateData.moveResults === true ? { changedBy } : undefined
+        );
     }
 
     /** Та же проверка, что внутри updateStudentProfile — отдельно, чтобы учитель получал внятную

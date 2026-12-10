@@ -268,6 +268,18 @@ export interface SchoolYearRatings {
 // миграцией 026_drop_legacy_subject_columns.sql (IMTAHAN_NOVLERI_TASK.md §20.2) — данные с
 // 024_student_result_subject_scores.sql живут в student_result_subject_scores, суммы сверены
 // (§20.1). Читать баллы по предметам теперь только через student_result_subject_scores.
+// 046_student_result_reattributions.sql: journal of rewritten result snapshots.
+export interface StudentResultReattributions {
+  changed_at: Generated<Timestamp>;
+  changed_by: number | null;
+  id: Generated<number>;
+  new_teacher_id: number | null;
+  old_district_id: number | null;
+  old_school_id: number | null;
+  old_teacher_id: number | null;
+  result_id: number;
+}
+
 export interface StudentResults {
   academic_year: Generated<number | null>;
   development_score: number | null;
@@ -738,6 +750,7 @@ export interface DB {
   booklets: Booklets;
   certificate_templates: CertificateTemplates;
   code_change_logs: CodeChangeLogs;
+  student_result_reattributions: StudentResultReattributions;
   district_year_ratings: DistrictYearRatings;
   deletions: Deletions;
   districts: Districts;
