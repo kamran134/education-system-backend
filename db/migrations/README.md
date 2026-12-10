@@ -97,5 +97,6 @@ Postgres сам откатит незавершённую транзакцию. 
 | `042_places_only_for_visible_teachers_and_schools.sql` | Скрытые учителя и школы (`active = false`) не ранжируются: условие в `v_teacher_places`, `v_school_places` и месячных вьюхах, места 2026/2027 переписаны. Баллы, строки и закрытые годы не менялись |
 | `043_user_delete_keeps_audit_rows.sql` | Удаление пользователя больше не падает на журналах: `submitted_by`/`reviewed_by` заявок, `code_change_logs.changed_by`, `grade_promotion_logs.executed_by`, `app_settings.updated_by` → `ON DELETE SET NULL` (NOT NULL снят). `academic_year_closures.closed_by` оставлен блокирующим — контроллер отвечает 409 |
 | `046_student_result_reattributions.sql` | Журнал `student_result_reattributions`: прежний снимок результатов, перезаписанный при исправлении ошибочного кода ученика (`PUT /students/:id` с `moveResults`). Данные не меняет |
+| `047_move_results_off_unknown_teacher.sql` | Результаты 2026/2027 учеников, переведённых с «неизвестного» учителя (код ...99) к настоящему, переписаны на него; рейтинги 2026 пересчитаны, прежний снимок в журнале 046. Закрытые годы не тронуты |
 
 Обновлять таблицу при добавлении новых файлов.

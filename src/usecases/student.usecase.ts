@@ -2,7 +2,7 @@ import * as fs from "fs";
 import { StudentServicePg, Student, StudentCreate, StudentResultRow, OtherTeacherResults } from "../services/student.service.pg";
 import { PaginationOptions, FilterOptionsPg, SortOptions, PaginatedResponse, BulkOperationResult, ValidationResult } from "../types/common.types";
 import { ValidationUtils } from "../utils/validation.util";
-import { CODE_LENGTHS, CODE_DIVISORS, rebaseCode } from "../utils/entity-codes.const";
+import { CODE_LENGTHS, CODE_DIVISORS, rebaseCode, isUnknownTeacherCode } from "../utils/entity-codes.const";
 import { pg } from "../config/pg";
 import { RankBasis } from "../utils/rank-metric.util";
 
@@ -166,9 +166,14 @@ export class StudentUseCase {
             }
         }
 
-        return await this.studentService.update(
-            parseInt(id, 10), updateData, updateData.moveResults === true ? { changedBy } : undefined
-        );
+        // From "teacher unknown yet" (code ...99) to a real teacher: what was earned under 99 follows the student by
+        // itself. Any other change of teacher is the administrator's answer.
+        const leavesUnknownTeacher = !!existingStudent.teacher
+            && isUnknownTeacherCode(existingStudent.teacher.code)
+            && !isUnknownTeacherCode(Math.floor(code / CODE_DIVISORS.STUDENT_TO_TEACHER));
+        const moveResults = updateData.moveResults === true ? "all" : leavesUnknownTeacher ? "unknownTeacher" : undefined;
+
+        return await this.studentService.update(parseInt(id, 10), updateData, { changedBy, moveResults });
     }
 
     /** Та же проверка, что внутри updateStudentProfile — отдельно, чтобы учитель получал внятную

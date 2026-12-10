@@ -1,5 +1,5 @@
 import fs from "fs";
-import { Transaction } from "kysely";
+import { sql, Transaction } from "kysely";
 import { pg } from "../config/pg";
 import { DB } from "../types/db";
 import { studentServicePg, StudentCreate } from "./student.service.pg";
@@ -10,7 +10,7 @@ import { subjectServicePg } from "./subject.service.pg";
 import { PaginationOptions, FilterOptionsPg, SortOptions } from "../types/common.types";
 import { readExcel } from "./excel.service";
 import { deleteFile } from "./file.service";
-import { CODE_DIVISORS, CODE_RANGES } from "../utils/entity-codes.const";
+import { CODE_DIVISORS, CODE_RANGES, UNKNOWN_TEACHER_SUFFIX, isUnknownTeacherCode } from "../utils/entity-codes.const";
 import { inferGenders } from "../utils/student-gender.util";
 
 // SAGIRD_FULLNAME_TASK.md §5: заголовок col 2 файла импорта, распознаваемый как ОДНА колонка ФИО
@@ -752,8 +752,11 @@ export class StudentResultServicePg {
      * caller reports a warning); hidden student: the row is rejected like any hidden student; the same student
      * present under both his old and his current code: the later row is rejected (the upsert on
      * (student_id, exam_id) would silently overwrite the earlier one). One query per kind, not per row.
+     *
+     * Codes of "unknown" teachers (...99) are looked up too, although those teachers exist: see
+     * findStudentsMovedOffUnknownTeacher.
      */
-    private async resolveOldStudentCodes<R extends { rowNumber: number; studentCode: number }>(
+    private async resolveOldStudentCodes<R extends { rowNumber: number; studentCode: number; fullname: string; grade: number }>(
         trx: Transaction<DB>,
         rows: R[]
     ): Promise<{
@@ -777,16 +780,17 @@ export class StudentResultServicePg {
             (await trx.selectFrom("teachers_all").select("code").where("code", "in", prefixes).execute()).map((t) => t.code)
         );
         const orphanCodes = unknown.filter((c) => !teacherPrefixes.has(Math.floor(c / CODE_DIVISORS.STUDENT_TO_TEACHER)));
-        if (orphanCodes.length === 0) return unchanged;
+        const studentIdByOldCode = await this.findStudentsMovedOffUnknownTeacher(
+            trx, rows.filter((r) => !known.has(r.studentCode) && teacherPrefixes.has(Math.floor(r.studentCode / CODE_DIVISORS.STUDENT_TO_TEACHER)))
+        );
 
-        const logs = await trx.selectFrom("code_change_logs")
+        const logs = orphanCodes.length === 0 ? [] : await trx.selectFrom("code_change_logs")
             .select(["old_code", "entity_id"])
             .where("entity_type", "=", "student")
             .where("old_code", "in", orphanCodes)
             .orderBy("changed_at", "desc")
             .orderBy("id", "desc")
             .execute();
-        const studentIdByOldCode = new Map<number, number>();
         for (const l of logs) if (!studentIdByOldCode.has(l.old_code)) studentIdByOldCode.set(l.old_code, l.entity_id);
         if (studentIdByOldCode.size === 0) return unchanged;
 
@@ -827,6 +831,56 @@ export class StudentResultServicePg {
             writeRows.push({ ...r, studentCode: owner.code });
         }
         return { writeRows, oldCodeRows, oldCodeDuplicates, oldCodeHidden };
+    }
+
+    /**
+     * A student registered under an "unknown" teacher (...99) and then moved to the real one may come again under a 99
+     * code: whoever prepares the file does not know. The code alone proves nothing (it may have been given to another
+     * child since), so the student is recognized by the 99 teacher he used to have + full name + grade, and only if
+     * exactly one matches. Otherwise the row is a new student, as before.
+     */
+    private async findStudentsMovedOffUnknownTeacher(
+        trx: Transaction<DB>,
+        rows: Array<{ studentCode: number; fullname: string; grade: number }>
+    ): Promise<Map<number, number>> {
+        const found = new Map<number, number>();
+        const teacherCodeOf = (studentCode: number) => Math.floor(studentCode / CODE_DIVISORS.STUDENT_TO_TEACHER);
+        const suspects = rows.filter((r) => isUnknownTeacherCode(teacherCodeOf(r.studentCode)));
+        if (suspects.length === 0) return found;
+
+        const teacherCodes = [...new Set(suspects.map((r) => teacherCodeOf(r.studentCode)))];
+        const { rows: moved } = await sql<{ teacher_code: number; id: number; fullname: string; grade: number | null }>`
+            SELECT DISTINCT h.teacher_code, s.id, s.fullname, s.grade
+            FROM (
+                SELECT t.code AS teacher_code, sr.student_id
+                FROM student_results sr JOIN teachers_all t ON t.id = sr.teacher_id
+                WHERE t.code = ANY(${teacherCodes}::bigint[])
+                UNION
+                SELECT t.code, sr.student_id
+                FROM student_result_reattributions j
+                JOIN student_results sr ON sr.id = j.result_id
+                JOIN teachers_all t ON t.id = j.old_teacher_id
+                WHERE t.code = ANY(${teacherCodes}::bigint[])
+                UNION
+                SELECT l.old_code / 1000, l.entity_id
+                FROM code_change_logs l
+                WHERE l.entity_type = 'student' AND l.old_code / 1000 = ANY(${teacherCodes}::bigint[])
+            ) h
+            JOIN students_all s ON s.id = h.student_id
+            JOIN teachers_all ct ON ct.id = s.teacher_id
+            WHERE ct.code % 100 <> ${UNKNOWN_TEACHER_SUFFIX}::bigint
+        `.execute(trx);
+
+        const nameKey = (name: string) => name.trim().replace(/\s+/g, " ").toLocaleLowerCase("az");
+        for (const r of suspects) {
+            const matches = moved.filter((m) =>
+                Number(m.teacher_code) === teacherCodeOf(r.studentCode)
+                && nameKey(m.fullname) === nameKey(r.fullname)
+                && (m.grade === null || m.grade === r.grade)
+            );
+            if (matches.length === 1) found.set(r.studentCode, matches[0].id);
+        }
+        return found;
     }
 
     /**

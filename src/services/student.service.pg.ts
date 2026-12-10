@@ -1,10 +1,10 @@
-import { sql, ExpressionBuilder, Expression, Kysely, Transaction } from "kysely";
+import { sql, ExpressionBuilder, Expression, Transaction } from "kysely";
 import { pg } from "../config/pg";
 import { DB } from "../types/db";
 import { PaginationOptions, FilterOptionsPg, SortOptions, BulkOperationResult } from "../types/common.types";
 import { RequestParser } from "../utils/request-parser.util";
 import { escapeRegex } from "../utils/validation.util";
-import { CODE_DIVISORS } from "../utils/entity-codes.const";
+import { CODE_DIVISORS, UNKNOWN_TEACHER_SUFFIX } from "../utils/entity-codes.const";
 import { getCurrentAcademicYear, parseMonthFilter } from "../utils/academic-year.util";
 import { resolveRatingYear } from "./ratingYear.service.pg";
 import { resolveExamTypeId } from "./examType.service.pg";
@@ -251,23 +251,39 @@ export class StudentServicePg {
     }
 
     /**
-     * `moveResults`: the student's code had simply been wrong, so his results of the current academic year must count
-     * for his (new) teacher. Without it the result snapshot (038) stays: a real move leaves the points where they
-     * were earned.
+     * `moveResults` — which results of the current academic year must count for the student's (new) teacher:
+     *   "all"            the administrator says the code had simply been wrong;
+     *   "unknownTeacher" the student leaves an "unknown teacher" (code ...99): only what he earned under such ones.
+     * Without it the result snapshot (038) stays: a real move leaves the points where they were earned.
+     * A changed code is logged in code_change_logs.
      */
     async update(
         id: number,
         data: Partial<StudentCreate>,
-        moveResults?: { changedBy: number | null }
+        options: { changedBy?: number | null; moveResults?: "all" | "unknownTeacher" } = {}
     ): Promise<Student> {
         if (data.code !== undefined) await assertCodeNotDeleted("student", data.code);
-        if (!moveResults) return (await this.attachExtras([await this.updateRow(pg, id, data)]))[0];
 
+        const changedBy = options.changedBy ?? null;
         const academicYear = getCurrentAcademicYear();
-        await academicYearClosureServicePg.assertYearNotClosed(academicYear);
+        let moveResults = options.moveResults;
+        if (moveResults === "all") {
+            await academicYearClosureServicePg.assertYearNotClosed(academicYear);
+        } else if (moveResults && (await academicYearClosureServicePg.getClosure(academicYear))) {
+            moveResults = undefined; // nobody asked for it, so a closed year must not block the edit
+        }
+
         const { row, moved } = await pg.transaction().execute(async (trx) => {
+            const before = await trx.selectFrom("students").select("code").where("id", "=", id).executeTakeFirst();
             const row = await this.updateRow(trx, id, data);
-            const moved = await this.moveResultsToCurrentTeacher(trx, id, academicYear, moveResults.changedBy);
+            if (before && before.code !== row.code) {
+                await trx.insertInto("code_change_logs").values({
+                    entity_type: "student", entity_id: id, old_code: before.code, new_code: row.code, changed_by: changedBy,
+                }).execute();
+            }
+            const moved = moveResults
+                ? await this.moveResultsToCurrentTeacher(trx, id, academicYear, changedBy, moveResults === "unknownTeacher")
+                : 0;
             return { row, moved };
         });
         if (moved > 0) refreshRatingsInBackground();
@@ -279,7 +295,7 @@ export class StudentServicePg {
      * The chain is the trigger's (038): student -> teacher -> teacher's school -> school's district.
      */
     private async moveResultsToCurrentTeacher(
-        trx: Transaction<DB>, studentId: number, academicYear: number, changedBy: number | null
+        trx: Transaction<DB>, studentId: number, academicYear: number, changedBy: number | null, onlyUnknownTeacher: boolean
     ): Promise<number> {
         const { rows } = await sql<{ result_id: number }>`
             WITH target AS (
@@ -293,6 +309,10 @@ export class StudentServicePg {
                 WHERE sr.student_id = ${studentId}
                   AND sr.academic_year = ${academicYear}
                   AND sr.teacher_id IS DISTINCT FROM t.id
+                  AND (NOT ${onlyUnknownTeacher}::boolean OR EXISTS (
+                      SELECT 1 FROM teachers_all o
+                      WHERE o.id = sr.teacher_id AND o.code % 100 = ${UNKNOWN_TEACHER_SUFFIX}::bigint
+                  ))
                 FOR UPDATE OF sr
             ), journal AS (
                 INSERT INTO student_result_reattributions
@@ -330,7 +350,7 @@ export class StudentServicePg {
         return rows;
     }
 
-    private async updateRow(db: Kysely<DB>, id: number, data: Partial<StudentCreate>) {
+    private async updateRow(db: Transaction<DB>, id: number, data: Partial<StudentCreate>) {
         const row = await db
             .updateTable("students")
             .set({

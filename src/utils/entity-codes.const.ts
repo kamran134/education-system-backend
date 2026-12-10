@@ -36,6 +36,16 @@ export const CODE_RANGES = {
 } as const;
 
 /**
+ * A teacher code ending in 99 is not a person but "teacher unknown yet": students are registered under it until their
+ * real teacher is found (customer's rule, 10.12.2026). Suffixes 77 and 88 look alike, but their meaning is not confirmed.
+ */
+export const UNKNOWN_TEACHER_SUFFIX = 99;
+
+export function isUnknownTeacherCode(teacherCode: number): boolean {
+    return teacherCode % CODE_DIVISORS.TEACHER_TO_SCHOOL === UNKNOWN_TEACHER_SUFFIX;
+}
+
+/**
  * Re-embeds a child code under a new parent code, preserving the child's own suffix digits.
  * E.g. rebaseCode(1501880015, 1501881, CODE_DIVISORS.STUDENT_TO_TEACHER) → 1501881015
  * (teacher part swapped from 1501880 to 1501881, student's own "015" suffix untouched).
