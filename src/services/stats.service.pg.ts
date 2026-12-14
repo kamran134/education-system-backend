@@ -286,6 +286,9 @@ export class StatsServicePg {
                 JOIN exam_types et ON et.id = sr.exam_type_id
                 JOIN level_scale_bands b ON b.scale_id = sr.level_scale_id AND b.code = sr.level
                 WHERE sr.month = ${month} AND sr.year = ${year} AND sr.district_id IS NOT NULL
+                  -- exam_types.republic_certificate_enabled = false switches the whole republic nomination off
+                  -- for the type: no title, no +5, no certificate (customer, 13.12.2026; migration 048).
+                  AND et.republic_certificate_enabled
             ),
             max_republic AS (
                 SELECT exam_type_id, grade, MAX(total_score) AS max_score FROM month_results GROUP BY exam_type_id, grade

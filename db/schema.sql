@@ -153,7 +153,7 @@ CREATE TABLE exam_types (
     level_scale_id       bigint  NOT NULL REFERENCES level_scales(id),
     month_award_min_rank int,          -- NULL = награда месяца не зависит от pillə
     certificate_exam_phrase text NOT NULL DEFAULT 'Mərkəzləşdirilmiş İmtahanda', -- substituted for {exam} in certificate text (044)
-    republic_certificate_enabled boolean NOT NULL DEFAULT true, -- false hides the republic-wide Ayın şagirdi certificate (044)
+    republic_certificate_enabled boolean NOT NULL DEFAULT true, -- false = no republic Ayın şagirdi for the type: title, +5, certificate (044, 048)
     is_base              boolean NOT NULL DEFAULT false,
     active               boolean NOT NULL DEFAULT true,
     sort_order           int     NOT NULL DEFAULT 0

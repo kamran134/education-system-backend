@@ -2,6 +2,7 @@ import { Kysely, sql, Transaction } from "kysely";
 import { pg } from "../config/pg";
 import { DB } from "../types/db";
 import { getCurrentAcademicYear } from "../utils/academic-year.util";
+import { refreshRatingsInBackground } from "./deletion.service.pg";
 
 export interface ExamTypeSectionSubjectInput {
     subjectCode: string;
@@ -180,10 +181,12 @@ export class ExamTypeServicePg {
 
     async update(id: number, data: ExamTypeInput): Promise<ExamTypeRow> {
         try {
+            // Both settings feed awardStudentOfTheMonth: a change must reach the points of the open year.
+            let awardsChanged = false;
             await pg.transaction().execute(async (trx) => {
                 const current = await trx
                     .selectFrom("exam_types")
-                    .select(["level_scale_id", "is_base"])
+                    .select(["level_scale_id", "is_base", "month_award_min_rank", "republic_certificate_enabled"])
                     .where("id", "=", id)
                     .executeTakeFirst();
                 if (!current) {
@@ -207,6 +210,10 @@ export class ExamTypeServicePg {
                     await this.assertLevelScaleChangeAllowed(trx, id, data.levelScaleId);
                 }
 
+                awardsChanged = (data.monthAwardMinRank ?? null) !== current.month_award_min_rank
+                    || (data.republicCertificateEnabled !== undefined
+                        && data.republicCertificateEnabled !== current.republic_certificate_enabled);
+
                 await trx
                     .updateTable("exam_types")
                     .set({
@@ -228,6 +235,7 @@ export class ExamTypeServicePg {
                 await this.upsertSections(trx, id, data.sections);
             });
 
+            if (awardsChanged) refreshRatingsInBackground();
             return (await this.findById(id))!;
         } catch (e: any) {
             throw mapExamTypeDbError(e);
