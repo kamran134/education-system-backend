@@ -104,17 +104,33 @@ export class CertificateController {
                 res.status(400).json(ResponseHandler.badRequest("awardCode və name tələb olunur"));
                 return;
             }
+            // Optional: empty/absent = common template, otherwise an existing exam type (049).
+            let examTypeId: number | null = null;
+            const rawExamTypeId = req.body.examTypeId;
+            if (rawExamTypeId !== undefined && rawExamTypeId !== null && String(rawExamTypeId).trim() !== "") {
+                const parsed = Number(rawExamTypeId);
+                const exists =
+                    Number.isInteger(parsed) && parsed > 0
+                        ? await pg.selectFrom("exam_types").select("id").where("id", "=", parsed).executeTakeFirst()
+                        : undefined;
+                if (!exists) {
+                    res.status(400).json(ResponseHandler.badRequest("İmtahan növü tapılmadı"));
+                    return;
+                }
+                examTypeId = parsed;
+            }
             const template = await templates.create({
                 awardCode,
                 levelCode: levelCode || null,
                 name,
                 imageBuffer: req.file.buffer,
+                examTypeId,
             });
             res.status(201).json(ResponseHandler.created(template));
         } catch (err: any) {
-            // certificate_templates_award_level_uq — уже есть шаблон под эту награду/пиллю
+            // certificate_templates_award_level_type_uq — a template for this award/pillə/exam type already exists
             if (err?.code === "23505") {
-                res.status(409).json(ResponseHandler.badRequest("Bu pillə üçün şablon artıq mövcuddur"));
+                res.status(409).json(ResponseHandler.badRequest("Bu imtahan növü və pillə üçün şablon artıq mövcuddur"));
                 return;
             }
             next(err);

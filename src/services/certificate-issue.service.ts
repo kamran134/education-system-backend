@@ -192,7 +192,7 @@ export class CertificateIssueService {
 
     private async buildData(
         studentResultId: number
-    ): Promise<{ data: CertificateData; levelCode: string; levelScaleId: number; gender: string | null; republicCertificateEnabled: boolean }> {
+    ): Promise<{ data: CertificateData; levelCode: string; levelScaleId: number; gender: string | null; republicCertificateEnabled: boolean; examTypeId: number }> {
         const row = await pg
             .selectFrom("student_results as sr")
             .innerJoin("students as st", "st.id", "sr.student_id")
@@ -203,6 +203,7 @@ export class CertificateIssueService {
             .innerJoin("exam_types as et", "et.id", "sr.exam_type_id")
             .select([
                 "sr.id as sr_id",
+                "sr.exam_type_id as exam_type_id",
                 "et.certificate_exam_phrase as certificate_exam_phrase",
                 "et.republic_certificate_enabled as republic_certificate_enabled",
                 "sr.grade as grade",
@@ -248,6 +249,7 @@ export class CertificateIssueService {
             // Kept outside `data`: that object is snapshotted into jsonb and rendered.
             gender: row.student_gender,
             republicCertificateEnabled: row.republic_certificate_enabled,
+            examTypeId: row.exam_type_id,
             data: {
                 studentFullName,
                 schoolName: row.school_name,
@@ -300,14 +302,14 @@ export class CertificateIssueService {
             throw new CertificateNotEligibleError("Bu nəticə üçün sertifikat mövcud deyil");
         }
 
-        const { data, levelCode, levelScaleId, gender } = await this.buildData(studentResultId);
+        const { data, levelCode, levelScaleId, gender, examTypeId } = await this.buildData(studentResultId);
 
         // Шаблон резолвится по (award_code, level_scale_id, level_code) — IMTAHAN_NOVLERI_TASK.md
         // §20.3: level_code сам по себе больше не уникален глобально, шаблон градуирован по
         // конкретной шкале pillə (level_scale_bands), поэтому шкала — часть ключа поиска.
         const templateLevelCode = LEVEL_GRADED_AWARDS.has(awardCode as AwardCode) ? levelCode : null;
         const templateLevelScaleId = templateLevelCode === null ? null : levelScaleId;
-        const template = await templateService.findActive(awardCode, templateLevelCode, templateLevelScaleId);
+        const template = await templateService.findActive(awardCode, templateLevelCode, templateLevelScaleId, examTypeId);
         if (!template) {
             throw new CertificateNoTemplateError(
                 `Bu pillə üçün sertifikat şablonu hələ yüklənməyib (${awardCode}/${templateLevelCode})`

@@ -148,6 +148,7 @@ export interface CertificateTemplates {
   active: Generated<boolean>;
   award_code: string;
   created_at: Generated<Timestamp>;
+  exam_type_id: number | null;
   fields: Generated<Json>;
   female_image_path: string | null;
   id: Generated<number>;

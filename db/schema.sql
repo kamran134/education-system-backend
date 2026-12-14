@@ -647,13 +647,14 @@ CREATE TABLE certificate_templates (
     active         boolean NOT NULL DEFAULT true,
     created_at     timestamptz NOT NULL DEFAULT now(),
     updated_at     timestamptz NOT NULL DEFAULT now(),
+    exam_type_id   bigint REFERENCES exam_types(id),  -- 049: NULL = common template, else this exam type only
     CONSTRAINT certificate_templates_level_band_fkey
         FOREIGN KEY (level_scale_id, level_code) REFERENCES level_scale_bands (scale_id, code),
     CONSTRAINT certificate_templates_level_pair_chk
         CHECK ((level_code IS NULL) = (level_scale_id IS NULL))
 );
-CREATE UNIQUE INDEX certificate_templates_award_level_uq
-    ON certificate_templates (award_code, coalesce(level_code, ''));
+CREATE UNIQUE INDEX certificate_templates_award_level_type_uq
+    ON certificate_templates (award_code, coalesce(level_code, ''), coalesce(exam_type_id, 0));
 
 CREATE SEQUENCE certificate_serial_seq;
 

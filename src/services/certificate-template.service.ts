@@ -17,6 +17,8 @@ export interface CertificateTemplate {
     // градуированный по pillə, привязан к конкретной шкале level_scales; либо оба поля NULL
     // (награда без градации), либо оба заданы (CHECK certificate_templates_level_pair_chk).
     levelScaleId: number | null;
+    /** null = common template (every exam type without its own); otherwise this exam type only (049). */
+    examTypeId: number | null;
     name: string;
     imagePath: string;
     imageWidth: number;
@@ -52,6 +54,7 @@ function toTemplate(row: any): CertificateTemplate {
         awardCode: row.award_code,
         levelCode: row.level_code,
         levelScaleId: row.level_scale_id,
+        examTypeId: row.exam_type_id ?? null,
         name: row.name,
         imagePath: row.image_path,
         imageWidth: row.image_width,
@@ -69,6 +72,7 @@ export class CertificateTemplateService {
         const rows = await pg
             .selectFrom("certificate_templates")
             .selectAll()
+            .orderBy(sql`exam_type_id nulls first`)
             .orderBy("award_code", "asc")
             .orderBy("level_code", "asc")
             .execute();
@@ -88,22 +92,29 @@ export class CertificateTemplateService {
     async findActive(
         awardCode: string,
         levelCode: string | null,
-        levelScaleId: number | null = null
+        levelScaleId: number | null = null,
+        examTypeId: number | null = null
     ): Promise<CertificateTemplate | null> {
         if (levelCode !== null && levelScaleId === null) {
             throw new Error("findActive: levelCode задан без levelScaleId");
         }
-        let query = pg
-            .selectFrom("certificate_templates")
-            .selectAll()
-            .where("award_code", "=", awardCode)
-            .where("active", "=", true);
-        query =
-            levelCode === null
-                ? query.where("level_code", "is", null)
-                : query.where("level_code", "=", levelCode).where("level_scale_id", "=", levelScaleId!);
-        const row = await query.executeTakeFirst();
-        return row ? toTemplate(row) : null;
+        const find = async (typeId: number | null) => {
+            let query = pg
+                .selectFrom("certificate_templates")
+                .selectAll()
+                .where("award_code", "=", awardCode)
+                .where("exam_type_id", typeId === null ? "is" : "=", typeId);
+            query =
+                levelCode === null
+                    ? query.where("level_code", "is", null)
+                    : query.where("level_code", "=", levelCode).where("level_scale_id", "=", levelScaleId!);
+            return query.executeTakeFirst();
+        };
+        // The exam type's own template wins, active or not: a deactivated own template means "no certificate"
+        // for the type (as the admin list says), not a silent switch to the common one. No own template ->
+        // the common one (049).
+        const row = (examTypeId !== null ? await find(examTypeId) : undefined) ?? (await find(null));
+        return row?.active ? toTemplate(row) : null;
     }
 
     /**
@@ -148,16 +159,21 @@ export class CertificateTemplateService {
      * у разных наград (developing_student vs будущий student_of_the_month) разные картинки
      * и разная вёрстка, координаты одной награды бессмысленны для другой.
      */
-    private async findLayoutSource(awardCode: string): Promise<CertificateTemplate | null> {
-        const row = await pg
-            .selectFrom("certificate_templates")
-            .selectAll()
-            .where("award_code", "=", awardCode)
-            .where("active", "=", true)
-            .where(sql<boolean>`jsonb_array_length(fields) > 0`)
-            .orderBy("updated_at", "desc")
-            .limit(1)
-            .executeTakeFirst();
+    private async findLayoutSource(awardCode: string, examTypeId: number | null): Promise<CertificateTemplate | null> {
+        const base = () =>
+            pg
+                .selectFrom("certificate_templates")
+                .selectAll()
+                .where("award_code", "=", awardCode)
+                .where("active", "=", true)
+                .where(sql<boolean>`jsonb_array_length(fields) > 0`)
+                .orderBy("updated_at", "desc")
+                .limit(1);
+        // Prefer the same exam type (null-safe: common templates match common ones), else any of the award.
+        const row =
+            (await base()
+                .where("exam_type_id", examTypeId === null ? "is" : "=", examTypeId)
+                .executeTakeFirst()) ?? (await base().executeTakeFirst());
         return row ? toTemplate(row) : null;
     }
 
@@ -183,6 +199,7 @@ export class CertificateTemplateService {
         levelCode: string | null;
         name: string;
         imageBuffer: Buffer;
+        examTypeId?: number | null;
     }): Promise<CertificateTemplate> {
         const { imagePath, width, height } = await this.saveImage(data.imageBuffer);
         const levelScaleId = data.levelCode === null ? null : await this.resolveDefaultLevelScaleId();
@@ -196,7 +213,7 @@ export class CertificateTemplateService {
         // (CERTIFICATES_V2_TASK.md §3). Для альбома без источника — не пусто: без QR/номера
         // сертификат нельзя проверить ни для одной награды, поэтому хотя бы их подставляем
         // пропорционально; остальное (фраза, ФИО и т.д.) админ расставляет сам.
-        const source = await this.findLayoutSource(data.awardCode);
+        const source = await this.findLayoutSource(data.awardCode, data.examTypeId ?? null);
         const fields = source
             ? scaleLayout(source.fields, { width: source.imageWidth, height: source.imageHeight }, { width, height })
             : isPortraitLike(width, height)
@@ -209,6 +226,7 @@ export class CertificateTemplateService {
                 award_code: data.awardCode,
                 level_code: data.levelCode,
                 level_scale_id: levelScaleId,
+                exam_type_id: data.examTypeId ?? null,
                 name: data.name,
                 image_path: imagePath,
                 image_width: width,
