@@ -6,6 +6,7 @@ import { RequestParser } from "../utils/request-parser.util";
 import { escapeRegex } from "../utils/validation.util";
 import { CODE_DIVISORS, UNKNOWN_TEACHER_SUFFIX } from "../utils/entity-codes.const";
 import { getCurrentAcademicYear, parseMonthFilter } from "../utils/academic-year.util";
+import { resultYearBlockReason, gradeLabel } from "../utils/result-year-guard.util";
 import { resolveRatingYear } from "./ratingYear.service.pg";
 import { resolveExamTypeId } from "./examType.service.pg";
 import { deleteEntity, deleteEntities, assertCodeNotDeleted, refreshRatingsInBackground } from "./deletion.service.pg";
@@ -21,6 +22,16 @@ export interface YearRatingRow {
 }
 
 /** Current-year results of a student that count for a teacher other than his current one (result snapshot, 038). */
+/** What a new card grade does to this year's results (StudentServicePg.gradeChangeImpact). */
+export interface GradeChangeImpact {
+    /** This year's results whose grade would follow the card; 0 when this year's results can't be changed. */
+    resultCount: number;
+    /** Live certificates issued on those results — their snapshot gets the new grade. */
+    certificateCount: number;
+    /** Set when the change is refused: a result's section doesn't cover the new grade. */
+    error: string | null;
+}
+
 export interface OtherTeacherResults {
     teacherId: number | null;
     teacherCode: number | null;
@@ -273,9 +284,20 @@ export class StudentServicePg {
             moveResults = undefined; // nobody asked for it, so a closed year must not block the edit
         }
 
-        const { row, moved } = await pg.transaction().execute(async (trx) => {
-            const before = await trx.selectFrom("students").select("code").where("id", "=", id).executeTakeFirst();
+        const { row, moved, regraded } = await pg.transaction().execute(async (trx) => {
+            const before = await trx.selectFrom("students").select(["code", "grade"]).where("id", "=", id).executeTakeFirst();
             const row = await this.updateRow(trx, id, data);
+            // The grade of this year's results is the card grade (050): a corrected card grade rewrites them too.
+            let regraded = 0;
+            if (before && row.grade != null && before.grade !== row.grade) {
+                const sync = await this.syncResultGrades(trx, id, row.grade, true);
+                if (sync.error) {
+                    const err: any = new Error(sync.error);
+                    err.status = 409;
+                    throw err;
+                }
+                regraded = sync.resultCount;
+            }
             if (before && before.code !== row.code) {
                 await trx.insertInto("code_change_logs").values({
                     entity_type: "student", entity_id: id, old_code: before.code, new_code: row.code, changed_by: changedBy,
@@ -284,9 +306,9 @@ export class StudentServicePg {
             const moved = moveResults
                 ? await this.moveResultsToCurrentTeacher(trx, id, academicYear, changedBy, moveResults === "unknownTeacher")
                 : 0;
-            return { row, moved };
+            return { row, moved, regraded };
         });
-        if (moved > 0) refreshRatingsInBackground();
+        if (moved > 0 || regraded > 0) refreshRatingsInBackground();
         return (await this.attachExtras([row]))[0];
     }
 
@@ -326,6 +348,64 @@ export class StudentServicePg {
             RETURNING target.result_id
         `.execute(trx);
         return rows.length;
+    }
+
+    /** What changing the card grade to `grade` would do to this year's results (the edit dialog warns with it). */
+    async gradeChangeImpact(studentId: number, grade: number): Promise<GradeChangeImpact> {
+        return await pg.transaction().execute((trx) => this.syncResultGrades(trx, studentId, grade, false));
+    }
+
+    /**
+     * Results of the current academic year take the card grade `grade` (050). Nothing happens when this year's results
+     * can't be written (closed, summer after the promotion etc., resultYearBlockReason): the card alone changes.
+     * A result whose section doesn't cover the new grade can't follow it (its subjects belong to that section) —
+     * reported as `error`, the caller refuses the change. With `apply`, also rewrites the grade in the snapshots of
+     * certificates issued on those results (same serial and QR) and in this year's student_grade_history row.
+     */
+    private async syncResultGrades(trx: Transaction<DB>, studentId: number, grade: number, apply: boolean): Promise<GradeChangeImpact> {
+        const academicYear = getCurrentAcademicYear();
+        const none: GradeChangeImpact = { resultCount: 0, certificateCount: 0, error: null };
+        if (await resultYearBlockReason(academicYear)) return none;
+
+        const rows = await trx
+            .selectFrom("student_results as sr")
+            .leftJoin("exam_type_sections as ts", "ts.id", "sr.section_id")
+            .select(["sr.id", "sr.grade", "ts.grade_from", "ts.grade_to", "ts.name_az"])
+            .where("sr.student_id", "=", studentId)
+            .where("sr.academic_year", "=", academicYear)
+            .where("sr.grade", "<>", grade)
+            .execute();
+        const outside = rows.filter((r) => r.grade_from != null && r.grade_to != null && (grade < r.grade_from || grade > r.grade_to));
+        if (outside.length > 0) {
+            const sections = [...new Set(outside.map((r) => `«${r.name_az}»`))].join(", ");
+            return {
+                resultCount: rows.length,
+                certificateCount: 0,
+                error: `Şagirdin bu tədris ilində ${sections} bölməsi üzrə ${outside.length} nəticəsi var — ${gradeLabel(grade)} ` +
+                    `bu bölməyə aid deyil. Sinfi dəyişmək üçün əvvəlcə həmin nəticələri silin.`,
+            };
+        }
+
+        const ids = rows.map((r) => r.id);
+        const certificateCount = ids.length === 0 ? 0 : Number((await trx
+            .selectFrom("issued_certificates")
+            .select(({ fn }) => fn.countAll().as("c"))
+            .where("student_result_id", "in", ids)
+            .where("revoked_at", "is", null)
+            .executeTakeFirstOrThrow()).c);
+
+        if (apply) {
+            if (ids.length > 0) {
+                await trx.updateTable("student_results").set({ grade }).where("id", "in", ids).execute();
+                await sql`
+                    UPDATE issued_certificates SET data = jsonb_set(data, '{grade}', to_jsonb(${grade}::int))
+                    WHERE student_result_id IN (${sql.join(ids)})
+                `.execute(trx);
+            }
+            await trx.updateTable("student_grade_history").set({ grade })
+                .where("student_id", "=", studentId).where("academic_year", "=", academicYear).execute();
+        }
+        return { resultCount: ids.length, certificateCount, error: null };
     }
 
     /** See OtherTeacherResults; the edit dialog shows it so that a wrong code corrected earlier can still be fixed. */

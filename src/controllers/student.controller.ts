@@ -117,6 +117,21 @@ export class StudentController {
         }
     }
 
+    /** What a new card grade would do to this year's results — the edit dialog warns before saving. */
+    async getGradeChangeImpact(req: Request, res: Response): Promise<void> {
+        try {
+            const data = await this.studentUseCase.getGradeChangeImpact(req.params.id, req.query.grade);
+            res.status(200).json(ResponseHandler.success(data));
+        } catch (error: any) {
+            console.error('Error in getGradeChangeImpact:', error);
+            if (error.message.includes('valid id')) {
+                res.status(400).json(ResponseHandler.badRequest(error.message));
+            } else {
+                res.status(500).json(ResponseHandler.internalError('Error checking grade change', error));
+            }
+        }
+    }
+
     async updateStudent(req: Request, res: Response): Promise<void> {
         try {
             const { id } = req.params;
@@ -457,6 +472,7 @@ export const getStudents = (req: Request, res: Response) => studentController.ge
 export const getStudent = (req: Request, res: Response) => studentController.getStudent(req, res);
 export const createStudent = (req: Request, res: Response) => studentController.createStudent(req, res);
 export const getResultsOfOtherTeachers = (req: Request, res: Response) => studentController.getResultsOfOtherTeachers(req, res);
+export const getGradeChangeImpact = (req: Request, res: Response) => studentController.getGradeChangeImpact(req, res);
 export const updateStudent = (req: Request, res: Response) => studentController.updateStudent(req, res);
 export const updateStudentProfile = (req: Request, res: Response) => studentController.updateProfile(req, res);
 export const deleteStudent = (req: Request, res: Response) => studentController.deleteStudent(req, res);

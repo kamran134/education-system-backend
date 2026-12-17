@@ -1,5 +1,5 @@
 import * as fs from "fs";
-import { StudentServicePg, Student, StudentCreate, StudentResultRow, OtherTeacherResults } from "../services/student.service.pg";
+import { StudentServicePg, Student, StudentCreate, StudentResultRow, OtherTeacherResults, GradeChangeImpact } from "../services/student.service.pg";
 import { PaginationOptions, FilterOptionsPg, SortOptions, PaginatedResponse, BulkOperationResult, ValidationResult } from "../types/common.types";
 import { ValidationUtils } from "../utils/validation.util";
 import { CODE_LENGTHS, CODE_DIVISORS, rebaseCode, isUnknownTeacherCode } from "../utils/entity-codes.const";
@@ -64,6 +64,14 @@ export class StudentUseCase {
         const validation = ValidationUtils.validateId(id, 'Student ID');
         if (validation) throw new Error(validation);
         return await this.studentService.getResultsOfOtherTeachers(parseInt(id, 10));
+    }
+
+    async getGradeChangeImpact(id: string, grade: unknown): Promise<GradeChangeImpact> {
+        const validation = ValidationUtils.validateId(id, 'Student ID');
+        if (validation) throw new Error(validation);
+        const g = Number(grade);
+        if (!Number.isInteger(g) || g < 1 || g > 11) throw new Error('Sinif 1-11 arası tam ədəd olmalıdır (valid id)');
+        return await this.studentService.gradeChangeImpact(parseInt(id, 10), g);
     }
 
     /** `moveResults` — the code had been wrong: this year's results follow the student to his teacher (StudentServicePg.update). */

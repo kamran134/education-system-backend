@@ -4,7 +4,8 @@ import { pg } from "../config/pg";
 import { DB } from "../types/db";
 import { studentServicePg, StudentCreate } from "./student.service.pg";
 import { examTypeServicePg, findSectionForGrade } from "./examType.service.pg";
-import { academicYearOfMonth, getCurrentAcademicYear } from "../utils/academic-year.util";
+import { academicYearOfMonth } from "../utils/academic-year.util";
+import { assertResultYearWritable } from "../utils/result-year-guard.util";
 import { levelScaleServicePg, maxPriorBandRanks } from "./levelScale.service.pg";
 import { subjectServicePg } from "./subject.service.pg";
 import { PaginationOptions, FilterOptionsPg, SortOptions } from "../types/common.types";
@@ -1236,37 +1237,8 @@ export class StudentResultServicePg {
         return err;
     }
 
-    /**
-     * Results are added and changed only in the current academic year, and only while the student cards hold
-     * this year's grades: the grade of a result is taken from the card. So: not another year (a past one is
-     * sealed or about to be, `academic_year_closures`), not a closed one, not before this year's grade promotion
-     * (cards still hold last year's grades) and not after the promotion into the next year (June results
-     * uploaded in July would get next year's grades).
-     */
     private async assertWritableAcademicYear(academicYear: number): Promise<void> {
-        const label = (y: number) => `${y}/${y + 1}`;
-        const current = getCurrentAcademicYear();
-        if (academicYear !== current) {
-            throw this.importError(
-                `Nəticələri yalnız cari ${label(current)} tədris ili üçün əlavə etmək və dəyişmək olar — ` +
-                `bu imtahan ${label(academicYear)} tədris ilinə aiddir`, 409);
-        }
-        const [closure, promotions] = await Promise.all([
-            pg.selectFrom("academic_year_closures").select("academic_year").where("academic_year", "=", academicYear).executeTakeFirst(),
-            pg.selectFrom("grade_promotion_logs").select("academic_year")
-                .where("academic_year", "in", [academicYear, academicYear + 1]).where("status", "=", "completed").execute(),
-        ]);
-        if (closure) {
-            throw this.importError(`${label(academicYear)} tədris ili bağlanıb — nəticələri dəyişmək olmaz`, 409);
-        }
-        if (promotions.some((p) => Number(p.academic_year) === academicYear + 1)) {
-            throw this.importError(
-                `Şagirdlər artıq ${label(academicYear + 1)} tədris ilinə keçirilib — ${label(academicYear)} ilinin nəticələrini dəyişmək olmaz`, 409);
-        }
-        if (!promotions.some((p) => Number(p.academic_year) === academicYear)) {
-            throw this.importError(
-                `Şagirdlərin sinifləri ${label(academicYear)} tədris ilinə hələ keçirilməyib — əvvəlcə sinifləri yüksəldin, sonra nəticələri yükləyin`, 409);
-        }
+        await assertResultYearWritable(academicYear);
     }
 
     /** The grade on the student's card (live students only); null when there is none. */
