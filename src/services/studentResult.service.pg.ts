@@ -4,7 +4,7 @@ import { pg } from "../config/pg";
 import { DB } from "../types/db";
 import { studentServicePg, StudentCreate } from "./student.service.pg";
 import { examTypeServicePg, findSectionForGrade } from "./examType.service.pg";
-import { academicYearOfMonth } from "../utils/academic-year.util";
+import { academicYearOfMonth, getCurrentAcademicYear } from "../utils/academic-year.util";
 import { levelScaleServicePg, maxPriorBandRanks } from "./levelScale.service.pg";
 import { subjectServicePg } from "./subject.service.pg";
 import { PaginationOptions, FilterOptionsPg, SortOptions } from "../types/common.types";
@@ -12,6 +12,7 @@ import { readExcel } from "./excel.service";
 import { deleteFile } from "./file.service";
 import { CODE_DIVISORS, CODE_RANGES, UNKNOWN_TEACHER_SUFFIX, isUnknownTeacherCode } from "../utils/entity-codes.const";
 import { inferGenders } from "../utils/student-gender.util";
+import { azOrdinal } from "../utils/az-format.util";
 
 // SAGIRD_FULLNAME_TASK.md §5: заголовок col 2 файла импорта, распознаваемый как ОДНА колонка ФИО
 // (а не первая из трёх legacy-колонок Soyadı/Adı/Ata adı). "Soyadı, adı, ata adı" — заголовок,
@@ -201,10 +202,12 @@ export class StudentResultServicePg {
     }
 
     async create(data: StudentResultCreate): Promise<StudentResult> {
+        const academicYear = academicYearOfMonth(data.month, data.year);
+        await this.assertWritableAcademicYear(academicYear);
+        // The grade of a current-year result is the student's card grade, not the one typed in.
+        const grade = (await this.cardGrade(data.studentId)) ?? data.grade;
         const examTypeId = await this.resolveExamTypeId(data.examId);
-        const summary = await this.computeScoreSummary(
-            examTypeId, data.grade, academicYearOfMonth(data.month, data.year), data.disciplines
-        );
+        const summary = await this.computeScoreSummary(examTypeId, grade, academicYear, data.disciplines);
 
         const row = await pg.transaction().execute(async (trx) => {
             const inserted = await trx
@@ -212,7 +215,7 @@ export class StudentResultServicePg {
                 .values({
                     student_id: data.studentId,
                     exam_id: data.examId ?? null,
-                    grade: data.grade,
+                    grade,
                     exam_type_id: examTypeId,
                     section_id: summary.sectionId,
                     level_scale_id: summary.levelScaleId,
@@ -240,7 +243,6 @@ export class StudentResultServicePg {
         const current = await pg.selectFrom("student_results").selectAll().where("id", "=", id).executeTakeFirst();
         if (!current) throw new Error("Student result not found");
 
-        const grade = data.grade ?? current.grade;
         const examId = data.examId !== undefined ? data.examId : current.exam_id;
 
         let scoreFields: Record<string, any> = {};
@@ -251,7 +253,13 @@ export class StudentResultServicePg {
         // Month/year too: sections have academic-year windows (040).
         const month = data.month ?? current.month;
         const year = data.year ?? current.year;
-        const placementChanged = (data.grade !== undefined && data.grade !== current.grade)
+        // Results are written only in the current academic year — both where the result is and where it would go.
+        await this.assertWritableAcademicYear(academicYearOfMonth(current.month, current.year));
+        await this.assertWritableAcademicYear(academicYearOfMonth(month, year));
+        // The grade always follows the student's card (data.grade is only a fallback for a card without one).
+        const grade = (await this.cardGrade(data.studentId ?? current.student_id)) ?? data.grade ?? current.grade;
+        const gradeChanged = grade !== current.grade;
+        const placementChanged = gradeChanged
             || (data.examId !== undefined && data.examId !== current.exam_id)
             || month !== current.month || year !== current.year;
         let disciplines = data.disciplines;
@@ -286,7 +294,7 @@ export class StudentResultServicePg {
                 .set({
                     ...(data.studentId !== undefined && { student_id: data.studentId }),
                     ...(data.examId !== undefined && { exam_id: data.examId }),
-                    ...(data.grade !== undefined && { grade: data.grade }),
+                    ...(gradeChanged && { grade }),
                     ...scoreFields,
                     ...(data.status !== undefined && { status: data.status }),
                     ...(data.month !== undefined && { month: data.month }),
@@ -371,6 +379,7 @@ export class StudentResultServicePg {
             // IMTAHAN_NOVLERI_TASK.md §15: то же определение учебного года, что использует
             // markDevelopingStudents() (stats.service.pg.ts) — от month/year результата.
             const academicYearStart = month >= 9 ? year : year - 1;
+            await this.assertWritableAcademicYear(academicYearStart);
 
             const subjects = await subjectServicePg.findAll();
             const headerRow: any[] = Array.isArray(rows[0]) ? rows[0] : [];
@@ -582,6 +591,9 @@ export class StudentResultServicePg {
                     `${w.subject}: sual sayı ${w.count}, faylda adətən ${w.usual} — yükləndi, yoxlayın`, "warning");
             }
 
+            const gradeFromCard: Array<{ rowNumber: number; cardGrade: number; fileGrade: number }> = [];
+            const gradeSectionRejects: Array<{ rowNumber: number; cardGrade: number; fileGrade: number }> = [];
+
             // Запись — одной транзакцией.
             const { processedCount, studentsWithoutTeacher, deletedStudentCodes, studentsOfDeletedTeacher, oldCodeRows, oldCodeDuplicates, oldCodeHidden } = await pg.transaction().execute(async (trx) => {
                 // TRANSFERS_TASK.md §5: a code that is nobody's any more (its teacher part belongs to no teacher) may be
@@ -592,7 +604,31 @@ export class StudentResultServicePg {
                     trx, writeRows.map((r) => ({ code: r.studentCode, fullname: r.fullname, grade: r.grade }))
                 );
                 const studentByCode = new Map(students.map((s) => [s.code, s]));
-                const toWrite = writeRows.filter((r) => studentByCode.has(r.studentCode));
+                const resolved = writeRows.filter((r) => studentByCode.has(r.studentCode));
+
+                // The grade comes from the student's card, the file's "Sinif" only picks the section (and is the grade
+                // of a student created by this upload). A card grade outside the file's section rejects the row: its
+                // subjects and question counts belong to another section.
+                const cardGrades = await this.cardGrades(trx, resolved.map((r) => studentByCode.get(r.studentCode)!.id));
+                const toWrite: typeof resolved = [];
+                for (const r of resolved) {
+                    const cardGrade = cardGrades.get(studentByCode.get(r.studentCode)!.id) ?? null;
+                    if (cardGrade === null || cardGrade === r.grade) {
+                        toWrite.push(r);
+                        continue;
+                    }
+                    let config = sectionConfigByGrade.get(cardGrade);
+                    if (config === undefined) {
+                        config = await this.resolveSectionConfig(exam.exam_type_id, cardGrade, academicYearStart);
+                        sectionConfigByGrade.set(cardGrade, config);
+                    }
+                    if (config?.sectionId !== r.sectionId) {
+                        gradeSectionRejects.push({ rowNumber: r.rowNumber, cardGrade, fileGrade: r.grade });
+                        continue;
+                    }
+                    gradeFromCard.push({ rowNumber: r.rowNumber, cardGrade, fileGrade: r.grade });
+                    toWrite.push({ ...r, grade: cardGrade });
+                }
 
                 const priorRanks = await maxPriorBandRanks(
                     trx, toWrite.map((r) => studentByCode.get(r.studentCode)!.id), exam.exam_type_id, academicYearStart, examDate
@@ -696,6 +732,18 @@ export class StudentResultServicePg {
             }
             for (const [teacherCode, studentCodes] of studentsOfDeletedTeacher) {
                 rejectDeleted(studentCodes, "Silinmiş müəllim", `Müəllim ${teacherCode}, şagird`);
+            }
+            for (const g of gradeFromCard) {
+                const c = candidateByRow.get(g.rowNumber)!;
+                addReport(c.row, c.rowNumber, 1, c.code, "Sinif",
+                    `Şagird kartda ${azOrdinal(g.cardGrade)} sinifdir, faylda ${g.fileGrade} — nəticəyə ${azOrdinal(g.cardGrade)} sinif yazıldı`, "warning");
+            }
+            for (const g of gradeSectionRejects) {
+                const c = candidateByRow.get(g.rowNumber)!;
+                const message = `Şagird kartda ${azOrdinal(g.cardGrade)} sinifdir, fayl isə "${section?.nameAz ?? ""}" bölməsi üçündür ` +
+                    `(faylda ${g.fileGrade}) — nəticə yüklənmədi. Kartdakı sinif səhvdirsə, onu düzəldib faylı yenidən yükləyin`;
+                addReport(c.row, c.rowNumber, 1, c.code, "Sinif", message);
+                issues.push({ row: c.rowNumber, code: c.code, reason: message });
             }
             report.sort((a, b) => a.row - b.row || (a.column ?? "").localeCompare(b.column ?? ""));
 
@@ -1182,10 +1230,61 @@ export class StudentResultServicePg {
         return label;
     }
 
-    private importError(message: string): Error {
+    private importError(message: string, status = 400): Error {
         const err: any = new Error(message);
-        err.status = 400;
+        err.status = status;
         return err;
+    }
+
+    /**
+     * Results are added and changed only in the current academic year, and only while the student cards hold
+     * this year's grades: the grade of a result is taken from the card. So: not another year (a past one is
+     * sealed or about to be, `academic_year_closures`), not a closed one, not before this year's grade promotion
+     * (cards still hold last year's grades) and not after the promotion into the next year (June results
+     * uploaded in July would get next year's grades).
+     */
+    private async assertWritableAcademicYear(academicYear: number): Promise<void> {
+        const label = (y: number) => `${y}/${y + 1}`;
+        const current = getCurrentAcademicYear();
+        if (academicYear !== current) {
+            throw this.importError(
+                `Nəticələri yalnız cari ${label(current)} tədris ili üçün əlavə etmək və dəyişmək olar — ` +
+                `bu imtahan ${label(academicYear)} tədris ilinə aiddir`, 409);
+        }
+        const [closure, promotions] = await Promise.all([
+            pg.selectFrom("academic_year_closures").select("academic_year").where("academic_year", "=", academicYear).executeTakeFirst(),
+            pg.selectFrom("grade_promotion_logs").select("academic_year")
+                .where("academic_year", "in", [academicYear, academicYear + 1]).where("status", "=", "completed").execute(),
+        ]);
+        if (closure) {
+            throw this.importError(`${label(academicYear)} tədris ili bağlanıb — nəticələri dəyişmək olmaz`, 409);
+        }
+        if (promotions.some((p) => Number(p.academic_year) === academicYear + 1)) {
+            throw this.importError(
+                `Şagirdlər artıq ${label(academicYear + 1)} tədris ilinə keçirilib — ${label(academicYear)} ilinin nəticələrini dəyişmək olmaz`, 409);
+        }
+        if (!promotions.some((p) => Number(p.academic_year) === academicYear)) {
+            throw this.importError(
+                `Şagirdlərin sinifləri ${label(academicYear)} tədris ilinə hələ keçirilməyib — əvvəlcə sinifləri yüksəldin, sonra nəticələri yükləyin`, 409);
+        }
+    }
+
+    /** The grade on the student's card (live students only); null when there is none. */
+    private async cardGrade(studentId: number | undefined): Promise<number | null> {
+        if (studentId == null) return null;
+        const row = await pg.selectFrom("students").select("grade").where("id", "=", studentId).executeTakeFirst();
+        return row?.grade ?? null;
+    }
+
+    private async cardGrades(trx: Transaction<DB>, studentIds: number[]): Promise<Map<number, number>> {
+        const out = new Map<number, number>();
+        const CHUNK = 5000;
+        for (let i = 0; i < studentIds.length; i += CHUNK) {
+            const rows = await trx.selectFrom("students").select(["id", "grade"])
+                .where("id", "in", studentIds.slice(i, i + CHUNK)).execute();
+            for (const r of rows) if (r.grade != null) out.set(Number(r.id), r.grade);
+        }
+        return out;
     }
 
     private mapSortColumn(column: string): "grade" | "total_score" | "level" | "month" | "year" | "id" {

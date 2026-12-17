@@ -40,6 +40,7 @@ import { startTokenCleanupScheduler } from "./services/token.service.pg";
 import { loadLevelScaleBandsCache } from "./services/levels.cache";
 import { academicYearClosureServicePg } from "./services/academicYearClosure.service.pg";
 import { statsServicePg } from "./services/stats.service.pg";
+import { pg } from "./config/pg";
 
 dotenv.config();
 
@@ -74,6 +75,8 @@ const app = express();
 // как один клиент (массовый вход учителей упирался в общий лимит). 1 = доверяем одному хопу.
 app.set('trust proxy', 1);
 const PORT = process.env.PORT || 5000;
+/** app_settings key a data migration sets to ask for a full recompute of the current year on the next start. */
+const RECOMPUTE_REQUEST_KEY = "ratings.recompute_requested";
 
 // Middleware
 app.use(helmet());
@@ -221,6 +224,18 @@ Promise.all([loadLevelScaleBandsCache()])
         app.listen(PORT, () => {
             console.log(`Server run on port http://localhost:${PORT}`);
         });
+
+        // A data migration that changes results (e.g. 050) can't run the TS recompute itself; it leaves this key and
+        // the first start after the deploy does the full recompute of the current year (awards included). Background:
+        // it must not hold the server; the key is removed only after a successful run, so a failure retries next start.
+        pg.selectFrom("app_settings").select("key").where("key", "=", RECOMPUTE_REQUEST_KEY).executeTakeFirst()
+            .then(async (request) => {
+                if (!request) return;
+                await statsServicePg.updateAllStats();
+                await pg.deleteFrom("app_settings").where("key", "=", RECOMPUTE_REQUEST_KEY).execute();
+                console.log("Reytinqlər miqrasiyanın tələbi ilə yenidən hesablandı");
+            })
+            .catch((err) => console.error("Requested ratings recompute failed:", err));
     })
     .catch((err) => {
         console.error("Failed to load level-scale-bands cache on startup:", err);
